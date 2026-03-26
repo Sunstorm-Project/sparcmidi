@@ -1,9 +1,9 @@
 #
-# Makefile for bppmidi — Solaris 7 kernel module + userland test
+# Makefile for bppmidi — Solaris 7 kernel module + userland tools
 #
 # Native build (on Solaris 7 with Sun Workshop or GCC):
 #   make
-#   make test
+#   make userland
 #
 # Cross build (from the Sunstorm toolchain container):
 #   make CROSS=sparc-sun-solaris2.7- \
@@ -21,13 +21,19 @@ KFLAGS      += -I/usr/include
 
 # Userland flags
 UFLAGS       = -O2
+ULIBS        = -lsocket -lnsl
 
 MODULE       = bppmidi
 TEST         = bppmidi_test
+DAEMON       = bppmidi_bitbang
+SEND         = midi_send
+RECV         = midi_recv
 
-.PHONY: all clean test install
+.PHONY: all userland clean test install install-userland
 
 all: $(MODULE) $(TEST)
+
+userland: $(DAEMON) $(SEND) $(RECV)
 
 $(MODULE): bppmidi.c bppmidi.h
 	$(CC) $(KFLAGS) -c -o bppmidi.o bppmidi.c
@@ -35,6 +41,15 @@ $(MODULE): bppmidi.c bppmidi.h
 
 $(TEST): bppmidi_test.c bppmidi.h
 	$(CC) $(UFLAGS) -o $(TEST) bppmidi_test.c
+
+$(DAEMON): bppmidi_bitbang.c bppmidi.h
+	$(CC) $(UFLAGS) -o $(DAEMON) bppmidi_bitbang.c $(ULIBS)
+
+$(SEND): midi_send.c
+	$(CC) $(UFLAGS) -o $(SEND) midi_send.c $(ULIBS)
+
+$(RECV): midi_recv.c
+	$(CC) $(UFLAGS) -o $(RECV) midi_recv.c $(ULIBS)
 
 test: $(TEST)
 	@echo "Run ./$(TEST) on the target Solaris system as root."
@@ -51,5 +66,10 @@ install: $(MODULE) bppmidi.conf
 	cp bppmidi.conf /usr/kernel/drv/bppmidi.conf
 	@echo "Run 'add_drv bppmidi' to register the driver."
 
+install-userland: userland
+	mkdir -p /opt/sst/bin
+	cp $(DAEMON) $(SEND) $(RECV) /opt/sst/bin/
+	@echo "Installed $(DAEMON), $(SEND), $(RECV) to /opt/sst/bin/"
+
 clean:
-	rm -f bppmidi.o $(MODULE) $(TEST)
+	rm -f bppmidi.o $(MODULE) $(TEST) $(DAEMON) $(SEND) $(RECV)
