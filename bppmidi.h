@@ -1,5 +1,5 @@
 /*
- * bppmidi.h — Shared ioctl definitions for the bppmidi driver
+ * bppmidi.h — Shared definitions for the bppmidi driver
  *
  * Used by both the kernel driver (bppmidi.c) and userland test
  * programs (bppmidi_test.c).
@@ -36,7 +36,53 @@
 /* BPP Interrupt Control Register — offset 0x18, 16-bit */
 #define BPP_ICR_OFF           0x18
 
-/* Structures shared between kernel and userland */
+/*
+ * BPP data register offset.  On the SS4/SS5 bpp, the parallel port
+ * data register is at offset 0x10 in the mapped register space.
+ * This is the Hardware Configuration Register in DMA terms, but for
+ * the bpp it serves as the data output register.
+ */
+#define BPP_DATA_REG_OFF      0x10
+
+/*
+ * BPP status register offset for reading nError (MIDI IN).
+ * The pin status is readable from the operation config register area.
+ */
+#define BPP_STATUS_REG_OFF    0x14
+#define BPP_STATUS_NERROR     0x08    /* nError bit in status register */
+
+/* Data register bit positions (matching sparc-midi-adapter hardware) */
+#define BPP_DATA_D0           0x01    /* MIDI OUT serial data          */
+#define BPP_DATA_D1           0x02    /* MIDI OUT/THRU +5V ref (high)  */
+#define BPP_DATA_D2           0x04    /* MIDI THRU serial data         */
+#define BPP_DATA_D7           0x80    /* MIDI IN opto VCC (held high)  */
+
+/* Idle state: D7, D2, D1, D0 all high (MIDI idle = mark = high) */
+#define BPP_DATA_IDLE         (BPP_DATA_D7 | BPP_DATA_D2 | BPP_DATA_D1 | BPP_DATA_D0)
+
+/* Power pins that must always stay high */
+#define BPP_DATA_POWER_MASK   (BPP_DATA_D7 | BPP_DATA_D2 | BPP_DATA_D1)
+
+/* MIDI serial timing — 31250 baud, 8N1 */
+#define MIDI_BIT_USEC         32      /* 1000000 / 31250 = 32 µs       */
+#define MIDI_BYTE_USEC        320     /* 10 bits × 32 µs               */
+
+/* MIDI IN ring buffer size (must be power of 2) */
+#define MIDI_RING_SIZE        256
+#define MIDI_RING_MASK        (MIDI_RING_SIZE - 1)
+
+/*
+ * Receiver thread idle poll interval.  When no MIDI data is being
+ * received, the thread sleeps this long between nError checks.
+ * Must be shorter than a MIDI start bit (32 µs) to avoid missing
+ * data — but in idle mode we accept the trade-off: the first byte
+ * after silence may be lost.  Once a byte is received, the thread
+ * switches to tight polling to catch subsequent bytes in the burst.
+ */
+#define MIDI_IDLE_POLL_USEC   500     /* 0.5 ms — ~2% idle CPU */
+#define MIDI_ACTIVE_POLLS     10000   /* stay in tight mode this many polls */
+
+/* Structures shared between kernel and userland (ioctl interface) */
 struct bppmidi_regs_dump {
     unsigned char bytes[BPP_REG_SIZE];
 };

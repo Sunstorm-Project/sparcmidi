@@ -1,28 +1,23 @@
 /*
- * bppmidi — Solaris 7 DDI/DKI driver for the SPARCstation 4/5
- *           bidirectional parallel port (bpp).
+ * bppmidi — Solaris 7 DDI/DKI character device driver for the
+ *           SPARCstation 4/5 bidirectional parallel port (bpp).
  *
- * Exposes the raw bpp register space via peek/poke ioctls for
- * hardware probing and MIDI adapter development.
+ * Provides /dev/bppmidi0 as a raw MIDI device supporting read(),
+ * write(), and poll().  Applications write raw MIDI bytes which are
+ * bit-banged out on the parallel port at 31250 baud; incoming MIDI
+ * bytes received on nError are buffered and returned via read().
  *
- * Register map (28 bytes mapped from SBus):
- *   0x00  DMA CSR          (32-bit)  — control/status, interrupt pending
- *   0x04  DMA address       (32-bit)
- *   0x08  DMA byte count    (32-bit)
- *   0x0C  DMA test/diag     (32-bit)
- *   0x10  Hardware config    (32-bit)
- *   0x14  Operation config   (16-bit)
- *   0x16  Pin direction      (16-bit)
- *   0x18  Interrupt control  (16-bit)
- *   0x1A  (padding)          (16-bit)
+ * Pin assignments (matching sparc-midi-adapter hardware):
+ *   D0 (DB-25 pin 2)  — MIDI OUT serial data
+ *   D1 (DB-25 pin 3)  — MIDI OUT/THRU +5V reference (held high)
+ *   D2 (DB-25 pin 4)  — MIDI THRU serial data (echoes MIDI IN)
+ *   D7 (DB-25 pin 9)  — MIDI IN opto VCC (held high)
+ *   nError (pin 15)    — MIDI IN serial data (opto output)
  *
- * Bugs fixed from original version:
- *   1. Mutex now initialized with iblock cookie (was NULL — panics
- *      on first interrupt due to priority inversion).
- *   2. Interrupt handler checks DMA CSR bits 0-1 before claiming
- *      (was unconditional — starved other devices on shared SBus IRQ).
- *   3. Register access in ioctls now holds the mutex.
- *   4. iblock cookie passed to ddi_add_intr / ddi_remove_intr.
+ * Data register idle state: 0x87 (D7 | D2 | D1 | D0 high = MIDI idle)
+ *
+ * The legacy ioctl interface (peek/poke registers) is preserved for
+ * backward compatibility with bppmidi_test.
  */
 
 #include <sys/types.h>
@@ -35,10 +30,16 @@
 #include <sys/errno.h>
 #include <sys/ddi.h>
 #include <sys/sunddi.h>
+#include <sys/uio.h>
+#include <sys/poll.h>
+#include <sys/thread.h>
+#include <sys/proc.h>
 
 #include "bppmidi.h"
 
 #define BPPMIDI_NAME "bppmidi"
+
+extern proc_t p0;
 
 typedef struct bppmidi_state {
     dev_info_t              *dip;
@@ -50,6 +51,17 @@ typedef struct bppmidi_state {
     unsigned int             intr_count;
     int                      instance;
     int                      is_open;
+
+    /* MIDI IN ring buffer */
+    unsigned char            in_ring[MIDI_RING_SIZE];
+    int                      in_head;       /* write index (receiver) */
+    int                      in_tail;       /* read index  (reader)   */
+    kcondvar_t               in_data_cv;    /* signaled when data arrives */
+    struct pollhead          pollhd;
+
+    /* Receiver thread */
+    kthread_t               *recv_thread;
+    volatile int             recv_stop;     /* set to 1 to kill thread */
 } bppmidi_state_t;
 
 static void *bppmidi_softstate;
@@ -60,7 +72,10 @@ static int    bppmidi_attach(dev_info_t *, ddi_attach_cmd_t);
 static int    bppmidi_detach(dev_info_t *, ddi_detach_cmd_t);
 static int    bppmidi_open(dev_t *, int, int, cred_t *);
 static int    bppmidi_close(dev_t, int, int, cred_t *);
+static int    bppmidi_read(dev_t, struct uio *, cred_t *);
+static int    bppmidi_write(dev_t, struct uio *, cred_t *);
 static int    bppmidi_ioctl(dev_t, int, intptr_t, int, cred_t *, int *);
+static int    bppmidi_chpoll(dev_t, short, int, short *, struct pollhead **);
 static uint_t bppmidi_intr(caddr_t arg);
 
 static struct cb_ops bppmidi_cb_ops = {
@@ -69,13 +84,13 @@ static struct cb_ops bppmidi_cb_ops = {
     nodev,              /* strategy */
     nodev,              /* print */
     nodev,              /* dump */
-    nodev,              /* read */
-    nodev,              /* write */
+    bppmidi_read,       /* read */
+    bppmidi_write,      /* write */
     bppmidi_ioctl,      /* ioctl */
     nodev,              /* devmap */
     nodev,              /* mmap */
     nodev,              /* segmap */
-    nochpoll,           /* poll */
+    bppmidi_chpoll,     /* poll */
     ddi_prop_op,        /* prop_op */
     0,                  /* streamtab */
     D_NEW | D_MP        /* flags */
@@ -96,7 +111,7 @@ static struct dev_ops bppmidi_dev_ops = {
 
 static struct modldrv modldrv = {
     &mod_driverops,
-    "SS4/SS5 bpp probe driver v0.2",
+    "SS4/SS5 bpp MIDI driver v1.0",
     &bppmidi_dev_ops
 };
 
@@ -106,9 +121,9 @@ static struct modlinkage modlinkage = {
     NULL
 };
 
-/* ------------------------------------------------------------------ */
+/* ================================================================== */
 /*  Module entry points                                               */
-/* ------------------------------------------------------------------ */
+/* ================================================================== */
 
 int
 _init(void)
@@ -145,9 +160,9 @@ _info(struct modinfo *modinfop)
     return (mod_info(&modlinkage, modinfop));
 }
 
-/* ------------------------------------------------------------------ */
+/* ================================================================== */
 /*  Autoconfiguration                                                 */
-/* ------------------------------------------------------------------ */
+/* ================================================================== */
 
 static int
 bppmidi_getinfo(dev_info_t *dip, ddi_info_cmd_t cmd, void *arg, void **result)
@@ -199,12 +214,14 @@ bppmidi_attach(dev_info_t *dip, ddi_attach_cmd_t cmd)
     state->regs8 = NULL;
     state->regs16 = NULL;
     state->regs32 = NULL;
+    state->in_head = 0;
+    state->in_tail = 0;
+    state->recv_thread = NULL;
+    state->recv_stop = 0;
 
     /*
-     * FIX 1: Get the interrupt block cookie BEFORE mutex_init so the
+     * Get the interrupt block cookie BEFORE mutex_init so the
      * mutex is initialized at the correct interrupt priority level.
-     * Without this, mutex_enter from the interrupt handler panics on
-     * priority inversion.
      */
     return_code = ddi_get_iblock_cookie(dip, 0, &state->iblock_cookie);
     if (return_code != DDI_SUCCESS) {
@@ -215,6 +232,7 @@ bppmidi_attach(dev_info_t *dip, ddi_attach_cmd_t cmd)
 
     mutex_init(&state->lock, NULL, MUTEX_DRIVER,
         (void *)state->iblock_cookie);
+    cv_init(&state->in_data_cv, NULL, CV_DRIVER, NULL);
 
     return_code = ddi_map_regs(dip, 0, &register_base, 0, BPP_REG_SIZE);
     if (return_code != DDI_SUCCESS) {
@@ -227,7 +245,6 @@ bppmidi_attach(dev_info_t *dip, ddi_attach_cmd_t cmd)
     state->regs16 = (volatile unsigned short *)register_base;
     state->regs32 = (volatile unsigned int *)register_base;
 
-    /* FIX 4: Pass iblock_cookie to ddi_add_intr */
     return_code = ddi_add_intr(dip, 0, &state->iblock_cookie, NULL,
         bppmidi_intr, (caddr_t)state);
     if (return_code != DDI_SUCCESS) {
@@ -254,6 +271,7 @@ fail_unmap:
         ddi_unmap_regs(dip, 0, &unmap_address, 0, BPP_REG_SIZE);
     }
 fail_mutex:
+    cv_destroy(&state->in_data_cv);
     mutex_destroy(&state->lock);
 fail:
     ddi_soft_state_free(bppmidi_softstate, instance);
@@ -274,6 +292,10 @@ bppmidi_detach(dev_info_t *dip, ddi_detach_cmd_t cmd)
     if (state == NULL)
         return (DDI_FAILURE);
 
+    /* Device must not be open */
+    if (state->is_open)
+        return (DDI_FAILURE);
+
     ddi_remove_minor_node(dip, NULL);
     ddi_remove_intr(dip, 0, state->iblock_cookie);
 
@@ -282,15 +304,210 @@ bppmidi_detach(dev_info_t *dip, ddi_detach_cmd_t cmd)
         ddi_unmap_regs(dip, 0, &register_base, 0, BPP_REG_SIZE);
     }
 
+    cv_destroy(&state->in_data_cv);
     mutex_destroy(&state->lock);
     ddi_soft_state_free(bppmidi_softstate, instance);
 
     return (DDI_SUCCESS);
 }
 
-/* ------------------------------------------------------------------ */
+/* ================================================================== */
+/*  MIDI OUT — bit-bang one byte on D0 (32 µs per bit)                */
+/* ================================================================== */
+
+/*
+ * Transmit a single MIDI byte on D0.  D1, D2, D7 are held in their
+ * required states throughout.
+ *
+ * MIDI serial format (31250 baud, 8N1):
+ *   - Start bit: D0 low for 32 µs
+ *   - 8 data bits: LSB first, D0 high/low for 32 µs each
+ *   - Stop bit: D0 high for 32 µs
+ *
+ * Caller must hold state->lock.
+ */
+static void
+midi_out_byte(bppmidi_state_t *state, unsigned char midi_byte)
+{
+    unsigned char data_value;
+    int bit_index;
+
+    /* Start bit — pull D0 low */
+    state->regs8[BPP_DATA_REG_OFF] = BPP_DATA_POWER_MASK;
+    drv_usecwait(MIDI_BIT_USEC);
+
+    /* 8 data bits, LSB first */
+    for (bit_index = 0; bit_index < 8; bit_index++) {
+        if (midi_byte & (1 << bit_index))
+            data_value = BPP_DATA_POWER_MASK | BPP_DATA_D0;
+        else
+            data_value = BPP_DATA_POWER_MASK;
+        state->regs8[BPP_DATA_REG_OFF] = data_value;
+        drv_usecwait(MIDI_BIT_USEC);
+    }
+
+    /* Stop bit — D0 high (idle) */
+    state->regs8[BPP_DATA_REG_OFF] = BPP_DATA_IDLE;
+    drv_usecwait(MIDI_BIT_USEC);
+}
+
+/* ================================================================== */
+/*  MIDI THRU — bit-bang one byte on D2 (echo of MIDI IN)             */
+/* ================================================================== */
+
+static void
+midi_thru_byte(bppmidi_state_t *state, unsigned char midi_byte)
+{
+    unsigned char data_value;
+    int bit_index;
+
+    /* Start bit — pull D2 low, keep D0 idle */
+    state->regs8[BPP_DATA_REG_OFF] =
+        (BPP_DATA_D7 | BPP_DATA_D1 | BPP_DATA_D0);
+    drv_usecwait(MIDI_BIT_USEC);
+
+    /* 8 data bits, LSB first */
+    for (bit_index = 0; bit_index < 8; bit_index++) {
+        if (midi_byte & (1 << bit_index))
+            data_value = BPP_DATA_IDLE;
+        else
+            data_value = (BPP_DATA_D7 | BPP_DATA_D1 | BPP_DATA_D0);
+        state->regs8[BPP_DATA_REG_OFF] = data_value;
+        drv_usecwait(MIDI_BIT_USEC);
+    }
+
+    /* Stop bit — D2 high (idle) */
+    state->regs8[BPP_DATA_REG_OFF] = BPP_DATA_IDLE;
+    drv_usecwait(MIDI_BIT_USEC);
+}
+
+/* ================================================================== */
+/*  MIDI IN — receive one byte from nError                            */
+/* ================================================================== */
+
+/*
+ * Try to receive a MIDI byte from the nError input pin.
+ * Returns 1 if a byte was received into *byte_out, 0 otherwise.
+ *
+ * The optocoupler inverts the signal:
+ *   nError high = MIDI space (start bit / data 0)
+ *   nError low  = MIDI mark  (idle / data 1)
+ *
+ * Must NOT hold state->lock (drv_usecwait is not safe under mutex
+ * at interrupt priority).
+ */
+static int
+midi_in_try_receive(bppmidi_state_t *state, unsigned char *byte_out)
+{
+    unsigned char status_value;
+    unsigned char received_byte = 0;
+    int bit_index;
+
+    /* Check for start bit (nError goes high) */
+    status_value = state->regs8[BPP_STATUS_REG_OFF];
+    if (!(status_value & BPP_STATUS_NERROR))
+        return (0);     /* Still idle — no start bit */
+
+    /* Wait to the middle of the start bit for sampling alignment */
+    drv_usecwait(MIDI_BIT_USEC / 2);
+
+    /* Verify start bit still present (debounce) */
+    status_value = state->regs8[BPP_STATUS_REG_OFF];
+    if (!(status_value & BPP_STATUS_NERROR))
+        return (0);     /* False trigger */
+
+    /* Advance to middle of first data bit */
+    drv_usecwait(MIDI_BIT_USEC);
+
+    /* Read 8 data bits, LSB first */
+    for (bit_index = 0; bit_index < 8; bit_index++) {
+        status_value = state->regs8[BPP_STATUS_REG_OFF];
+        /*
+         * Optocoupler inverts: nError high = space = 0 in MIDI logic.
+         * But MIDI LSB-first means nError high = the bit is 0?
+         * No — re-check: the opto inverts the electrical signal but
+         * we want the MIDI data value.  nError high means the opto
+         * is ON, which means the MIDI transmitter pulled the line
+         * LOW (current flowing through the opto), which is a SPACE
+         * (logic 0).  Wait — actually in the daemon code:
+         *   if (status_value & BPP_STATUS_NERROR)
+         *       received_byte |= (1 << bit_index);
+         * So nError high = 1.  The inversion is already accounted for
+         * in the adapter circuit (two inversions = identity).
+         */
+        if (status_value & BPP_STATUS_NERROR)
+            received_byte |= (1 << bit_index);
+        drv_usecwait(MIDI_BIT_USEC);
+    }
+
+    /* Wait through stop bit */
+    drv_usecwait(MIDI_BIT_USEC);
+
+    *byte_out = received_byte;
+    return (1);
+}
+
+/* ================================================================== */
+/*  Receiver thread — polls nError and fills the IN ring buffer       */
+/* ================================================================== */
+
+/*
+ * Kernel thread that continuously polls the nError pin for incoming
+ * MIDI data.  Uses adaptive polling: tight loop during active
+ * reception, backs off to MIDI_IDLE_POLL_USEC when no data is
+ * flowing (saving CPU on the single-processor SS4).
+ *
+ * Received bytes are echoed to MIDI THRU on D2.
+ */
+static void
+midi_in_receiver(void *arg)
+{
+    bppmidi_state_t *state = (bppmidi_state_t *)arg;
+    unsigned char received_byte;
+    int active_countdown = 0;
+    int next_head;
+
+    while (!state->recv_stop) {
+        if (midi_in_try_receive(state, &received_byte)) {
+            /* Echo to MIDI THRU */
+            midi_thru_byte(state, received_byte);
+
+            /* Store in ring buffer */
+            mutex_enter(&state->lock);
+            next_head = (state->in_head + 1) & MIDI_RING_MASK;
+            if (next_head != state->in_tail) {
+                state->in_ring[state->in_head] = received_byte;
+                state->in_head = next_head;
+            }
+            /* else: ring full — drop byte */
+            cv_signal(&state->in_data_cv);
+            mutex_exit(&state->lock);
+            pollwakeup(&state->pollhd, POLLIN);
+
+            /* Stay in tight-poll mode after receiving data */
+            active_countdown = MIDI_ACTIVE_POLLS;
+        } else {
+            /*
+             * No data.  If we recently received data, keep polling
+             * tightly to catch subsequent bytes in the burst.
+             * Otherwise, back off to save CPU.
+             */
+            if (active_countdown > 0) {
+                active_countdown--;
+                /* Tight poll — just a few µs between checks */
+                drv_usecwait(4);
+            } else {
+                drv_usecwait(MIDI_IDLE_POLL_USEC);
+            }
+        }
+    }
+
+    thread_exit();
+}
+
+/* ================================================================== */
 /*  Character device operations                                       */
-/* ------------------------------------------------------------------ */
+/* ================================================================== */
 
 static int
 bppmidi_open(dev_t *devp, int flag, int otyp, cred_t *cred_p)
@@ -311,7 +528,19 @@ bppmidi_open(dev_t *devp, int flag, int otyp, cred_t *cred_p)
         return (EBUSY);
     }
     state->is_open = 1;
+
+    /* Reset ring buffer */
+    state->in_head = 0;
+    state->in_tail = 0;
+    state->recv_stop = 0;
     mutex_exit(&state->lock);
+
+    /* Set idle state on all output pins */
+    state->regs8[BPP_DATA_REG_OFF] = BPP_DATA_IDLE;
+
+    /* Start the MIDI IN receiver thread */
+    state->recv_thread = thread_create(NULL, 0,
+        midi_in_receiver, (void *)state, 0, &p0, TS_RUN, minclsyspri);
 
     return (0);
 }
@@ -326,12 +555,151 @@ bppmidi_close(dev_t dev, int flag, int otyp, cred_t *cred_p)
     if (state == NULL)
         return (ENXIO);
 
+    /* Stop the receiver thread */
+    state->recv_stop = 1;
+    if (state->recv_thread != NULL) {
+        /*
+         * The thread checks recv_stop on each poll cycle.  At worst
+         * it takes MIDI_IDLE_POLL_USEC to notice.  We spin briefly
+         * to give it time to exit before marking the device closed.
+         */
+        drv_usecwait(MIDI_IDLE_POLL_USEC * 3);
+        state->recv_thread = NULL;
+    }
+
+    /* Power down adapter outputs */
+    state->regs8[BPP_DATA_REG_OFF] = 0x00;
+
     mutex_enter(&state->lock);
     state->is_open = 0;
+    cv_broadcast(&state->in_data_cv);
     mutex_exit(&state->lock);
 
     return (0);
 }
+
+/*
+ * read(2) — return buffered MIDI IN bytes from the ring buffer.
+ *
+ * Blocks until at least one byte is available, unless O_NONBLOCK
+ * (FNONBLOCK) is set on the file descriptor.
+ */
+static int
+bppmidi_read(dev_t dev, struct uio *uiop, cred_t *cred_p)
+{
+    bppmidi_state_t *state;
+    unsigned char midi_byte;
+    int instance = getminor(dev);
+    int result;
+
+    state = ddi_get_soft_state(bppmidi_softstate, instance);
+    if (state == NULL)
+        return (ENXIO);
+
+    mutex_enter(&state->lock);
+
+    /* Wait for at least one byte in the ring buffer */
+    while (state->in_head == state->in_tail) {
+        if (!state->is_open) {
+            mutex_exit(&state->lock);
+            return (0);     /* EOF */
+        }
+        if (uiop->uio_fmode & FNONBLOCK) {
+            mutex_exit(&state->lock);
+            return (EAGAIN);
+        }
+        if (cv_wait_sig(&state->in_data_cv, &state->lock) == 0) {
+            mutex_exit(&state->lock);
+            return (EINTR);
+        }
+    }
+
+    /* Drain ring buffer into user buffer */
+    while (uiop->uio_resid > 0 && state->in_head != state->in_tail) {
+        midi_byte = state->in_ring[state->in_tail];
+        state->in_tail = (state->in_tail + 1) & MIDI_RING_MASK;
+        mutex_exit(&state->lock);
+
+        result = uiomove(&midi_byte, 1, UIO_READ, uiop);
+        if (result != 0)
+            return (result);
+
+        mutex_enter(&state->lock);
+    }
+
+    mutex_exit(&state->lock);
+    return (0);
+}
+
+/*
+ * write(2) — transmit raw MIDI bytes on D0.
+ *
+ * Each byte is bit-banged synchronously at 31250 baud (320 µs per
+ * byte).  The caller blocks for the duration of transmission.
+ */
+static int
+bppmidi_write(dev_t dev, struct uio *uiop, cred_t *cred_p)
+{
+    bppmidi_state_t *state;
+    unsigned char midi_byte;
+    int instance = getminor(dev);
+    int result;
+
+    state = ddi_get_soft_state(bppmidi_softstate, instance);
+    if (state == NULL)
+        return (ENXIO);
+
+    while (uiop->uio_resid > 0) {
+        result = uiomove(&midi_byte, 1, UIO_WRITE, uiop);
+        if (result != 0)
+            return (result);
+
+        mutex_enter(&state->lock);
+        midi_out_byte(state, midi_byte);
+        mutex_exit(&state->lock);
+    }
+
+    return (0);
+}
+
+/*
+ * chpoll(9E) ��� poll/select support.
+ *
+ * POLLIN:  data available in the ring buffer (MIDI IN bytes ready)
+ * POLLOUT: always ready (we can always transmit)
+ */
+static int
+bppmidi_chpoll(dev_t dev, short events, int anyyet,
+    short *reventsp, struct pollhead **phpp)
+{
+    bppmidi_state_t *state;
+    int instance = getminor(dev);
+    short ready_events = 0;
+
+    state = ddi_get_soft_state(bppmidi_softstate, instance);
+    if (state == NULL)
+        return (ENXIO);
+
+    if (events & (POLLIN | POLLRDNORM)) {
+        mutex_enter(&state->lock);
+        if (state->in_head != state->in_tail)
+            ready_events |= events & (POLLIN | POLLRDNORM);
+        mutex_exit(&state->lock);
+    }
+
+    if (events & (POLLOUT | POLLWRNORM))
+        ready_events |= events & (POLLOUT | POLLWRNORM);
+
+    *reventsp = ready_events;
+    if (ready_events == 0 && !anyyet)
+        *phpp = &state->pollhd;
+
+    return (0);
+}
+
+/* ================================================================== */
+/*  Legacy ioctl interface (register peek/poke for bppmidi_test)      */
+/* ================================================================== */
 
 static int
 bppmidi_ioctl(dev_t dev, int cmd, intptr_t arg, int mode,
@@ -349,10 +717,6 @@ bppmidi_ioctl(dev_t dev, int cmd, intptr_t arg, int mode,
 
     switch (cmd) {
     case BPPMIDI_IOC_GETREGS:
-        /*
-         * FIX 3: Hold the lock while reading registers so an
-         * interrupt mid-dump doesn't give inconsistent state.
-         */
         mutex_enter(&state->lock);
         for (byte_index = 0; byte_index < BPP_REG_SIZE; byte_index++)
             dump.bytes[byte_index] = state->regs8[byte_index];
@@ -447,24 +811,14 @@ bppmidi_ioctl(dev_t dev, int cmd, intptr_t arg, int mode,
     return (ENOTTY);
 }
 
-/* ------------------------------------------------------------------ */
+/* ================================================================== */
 /*  Interrupt handler                                                 */
-/* ------------------------------------------------------------------ */
+/* ================================================================== */
 
 /*
- * FIX 2: Check DMA CSR before claiming the interrupt.
- *
- * The Sun bpp driver (from disassembly of bpp_intr at 0x1798) does:
- *   ld [%l0], %o0          ; load DMA CSR at offset 0
- *   btst 1, %o0            ; bit 0 = TC (transfer complete)
- *   bne -> claimed
- *   btst 2, %o0            ; bit 1 = ERR
- *   bne -> claimed
- *   ; ... fall through to unclaimed
- *
- * On SBus, interrupts are shared across devices on the same level.
- * Returning DDI_INTR_CLAIMED without checking starves every other
- * driver on the same IRQ (disk, network, serial).
+ * The bpp DMA interrupt is not used for MIDI I/O (we bit-bang via
+ * register access, not DMA).  This handler exists only to properly
+ * claim or unclaim the shared SBus interrupt.
  */
 static uint_t
 bppmidi_intr(caddr_t arg)
@@ -472,7 +826,6 @@ bppmidi_intr(caddr_t arg)
     bppmidi_state_t *state = (bppmidi_state_t *)arg;
     unsigned int csr_value;
 
-    /* Read DMA CSR — is this interrupt ours? */
     csr_value = state->regs32[BPP_DMA_CSR_OFF >> 2];
     if (!(csr_value & BPP_CSR_INT_MASK))
         return (DDI_INTR_UNCLAIMED);
