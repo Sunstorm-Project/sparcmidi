@@ -1,5 +1,5 @@
 /*
- * bppmidi_bitbang — MIDI bit-bang daemon for the SS4/SS5 bpp parallel port.
+ * bppmidi_bitbang — MIDI bit-bang daemon for the SPARC bpp parallel port.
  *
  * Provides a /tmp/bppmidi.sock Unix domain socket that higher-level MIDI
  * applications (playmidi, midish, etc.) connect to for sending and

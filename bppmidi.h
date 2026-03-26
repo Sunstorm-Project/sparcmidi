@@ -51,7 +51,7 @@
  *   0x17  in_pins      (uchar_t)   input pins (ERR, SLCT, PE)
  *   0x18  int_cntl     (ushort_t)  per-pin interrupt enables
  *
- * Same layout on all SPARC platforms (Zebra/SS4/SS5 and Campus2/Ultra).
+ * Same layout on all SPARC platforms with SUNW,bpp.
  */
 #define BPP_DATA_REG_OFF      0x14    /* parallel port data byte       */
 #define BPP_TRANS_CNTL_OFF    0x15    /* transfer control register     */

@@ -1,5 +1,5 @@
 #
-# Makefile for bppmidi — Solaris 7 kernel module + userland tools
+# Makefile for bppmidi — Solaris kernel module + userland tools
 #
 # Native build (on Solaris 7 with Sun Workshop or GCC):
 #   make
@@ -55,16 +55,16 @@ test: $(TEST)
 	@echo "Run ./$(TEST) on the target Solaris system as root."
 
 #
-# Install targets — run as root on the Solaris 7 target.
+# Install targets — run as root on the Solaris target.
 #
 # After install, load with:
-#   add_drv bppmidi          (first time)
+#   add_drv -i '"SUNW,bpp"' bppmidi   (first time)
 #   modload /usr/kernel/drv/bppmidi   (subsequent loads)
 #
 install: $(MODULE) bppmidi.conf
 	cp $(MODULE) /usr/kernel/drv/bppmidi
 	cp bppmidi.conf /usr/kernel/drv/bppmidi.conf
-	@echo "Run 'add_drv bppmidi' to register the driver."
+	@echo "Run 'add_drv -i '\"SUNW,bpp\"' bppmidi' to register the driver."
 
 install-userland: userland
 	mkdir -p /opt/sst/bin

@@ -1,6 +1,6 @@
 /*
- * bppmidi — Solaris 7 DDI/DKI character device driver for the
- *           SPARCstation 4/5 bidirectional parallel port (bpp).
+ * bppmidi — Solaris DDI/DKI character device driver for the SPARC
+ *           bidirectional parallel port (SUNW,bpp).
  *
  * Provides /dev/bppmidi0 as a raw MIDI device supporting read(),
  * write(), and poll().  Applications write raw MIDI bytes which are
@@ -18,8 +18,7 @@
  *
  * Data register idle state: 0x87 (D7 | D2 | D1 | D0 high = MIDI idle)
  *
- * Same register layout on all SPARC platforms with SUNW,bpp
- * (Zebra/SS4/SS5 and Campus2/Ultra).
+ * Same register layout on all SPARC platforms with SUNW,bpp.
  *
  * The legacy ioctl interface (peek/poke registers) is preserved for
  * backward compatibility with bppmidi_test.
@@ -116,7 +115,7 @@ static struct dev_ops bppmidi_dev_ops = {
 
 static struct modldrv modldrv = {
     &mod_driverops,
-    "SS4/SS5 bpp MIDI driver v1.0",
+    "SPARC bpp MIDI driver v1.0",
     &bppmidi_dev_ops
 };
 
@@ -460,7 +459,7 @@ midi_in_try_receive(bppmidi_state_t *state, unsigned char *byte_out)
  * Kernel thread that continuously polls the nError pin for incoming
  * MIDI data.  Uses adaptive polling: tight loop during active
  * reception, backs off to MIDI_IDLE_POLL_USEC when no data is
- * flowing (saving CPU on the single-processor SS4).
+ * flowing (saving CPU on single-processor systems).
  *
  * Received bytes are echoed to MIDI THRU on D2.
  */
