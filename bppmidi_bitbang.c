@@ -68,19 +68,12 @@
 #define DATA_POWER_MASK     (DATA_D7 | DATA_D2 | DATA_D1)
 
 /*
- * BPP data register offset.  On the SS4/SS5 bpp, the parallel port
- * data register is at offset 0x10 in the mapped register space.
- * This is the Hardware Configuration Register in DMA terms, but for
- * the bpp it serves as the data output register.
+ * BPP register offsets — from sys/bpp_reg.h.
+ * Same layout on all SPARC platforms with SUNW,bpp.
  */
-#define BPP_DATA_REG_OFF    0x10
-
-/*
- * BPP status register offset for reading nError (MIDI IN).
- * The pin status is readable from the operation config register area.
- */
-#define BPP_STATUS_REG_OFF  0x14
-#define BPP_STATUS_NERROR   0x08        /* nError bit in status register */
+#define BPP_DATA_REG_OFF    0x14        /* parallel port data byte       */
+#define BPP_IN_PINS_OFF     0x17        /* input pins register           */
+#define BPP_IN_ERR_PIN      0x01        /* ERR/nError bit in in_pins     */
 
 #define MAX_CLIENTS         4
 #define RECV_BUF_SIZE       256
@@ -113,12 +106,12 @@ write_data_register(unsigned char value)
 }
 
 static int
-read_status_register(unsigned char *value_out)
+read_in_pins(unsigned char *value_out)
 {
     struct bppmidi_regop regop;
     int result;
 
-    regop.offset = BPP_STATUS_REG_OFF;
+    regop.offset = BPP_IN_PINS_OFF;
     regop.value = 0;
     result = ioctl(device_fd, BPPMIDI_IOC_PEEK8, &regop);
     if (result == 0)
@@ -236,18 +229,18 @@ midi_in_receive_byte(unsigned char *byte_out)
     int bit_index;
 
     /* Check for start bit (nError goes high = space) */
-    if (read_status_register(&status_value) != 0)
+    if (read_in_pins(&status_value) != 0)
         return 0;
-    if (!(status_value & BPP_STATUS_NERROR))
+    if (!(status_value & BPP_IN_ERR_PIN))
         return 0;   /* Still idle (low = mark) — no start bit */
 
     /* Wait half a bit period to sample in the middle of each bit */
     delay_microseconds(BIT_PERIOD_USEC / 2);
 
     /* Verify start bit is still there (debounce) */
-    if (read_status_register(&status_value) != 0)
+    if (read_in_pins(&status_value) != 0)
         return 0;
-    if (!(status_value & BPP_STATUS_NERROR))
+    if (!(status_value & BPP_IN_ERR_PIN))
         return 0;   /* False start */
 
     /* Wait to the middle of the first data bit */
@@ -255,9 +248,9 @@ midi_in_receive_byte(unsigned char *byte_out)
 
     /* Read 8 data bits, LSB first */
     for (bit_index = 0; bit_index < 8; bit_index++) {
-        if (read_status_register(&status_value) != 0)
+        if (read_in_pins(&status_value) != 0)
             return 0;
-        if (status_value & BPP_STATUS_NERROR)
+        if (status_value & BPP_IN_ERR_PIN)
             received_byte |= (1 << bit_index);  /* high = 1 (inverted: space = data 1) */
         delay_microseconds(BIT_PERIOD_USEC);
     }

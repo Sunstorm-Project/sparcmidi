@@ -37,19 +37,37 @@
 #define BPP_ICR_OFF           0x18
 
 /*
- * BPP data register offset.  On the SS4/SS5 bpp, the parallel port
- * data register is at offset 0x10 in the mapped register space.
- * This is the Hardware Configuration Register in DMA terms, but for
- * the bpp it serves as the data output register.
+ * BPP register map (from sys/bpp_reg.h):
+ *
+ *   0x00  dma_csr      (uint_t)    DMA control/status
+ *   0x04  dma_addr     (uint_t)    DMA address
+ *   0x08  dma_bcnt     (uint_t)    DMA byte count
+ *   0x0C  unused       (uint_t)
+ *   0x10  hw_config    (ushort_t)  DSS/DSW timing counters
+ *   0x12  op_config    (ushort_t)  operation config
+ *   0x14  data         (uchar_t)   parallel port data register
+ *   0x15  trans_cntl   (uchar_t)   transfer control
+ *   0x16  out_pins     (uchar_t)   output pins (SLCTIN, AFX, INIT)
+ *   0x17  in_pins      (uchar_t)   input pins (ERR, SLCT, PE)
+ *   0x18  int_cntl     (ushort_t)  per-pin interrupt enables
+ *
+ * Same layout on all SPARC platforms (Zebra/SS4/SS5 and Campus2/Ultra).
  */
-#define BPP_DATA_REG_OFF      0x10
+#define BPP_DATA_REG_OFF      0x14    /* parallel port data byte       */
+#define BPP_TRANS_CNTL_OFF    0x15    /* transfer control register     */
+#define BPP_OUT_PINS_OFF      0x16    /* output pins register          */
+#define BPP_IN_PINS_OFF       0x17    /* input pins register           */
+#define BPP_INT_CNTL_OFF      0x18    /* interrupt control register    */
 
-/*
- * BPP status register offset for reading nError (MIDI IN).
- * The pin status is readable from the operation config register area.
- */
-#define BPP_STATUS_REG_OFF    0x14
-#define BPP_STATUS_NERROR     0x08    /* nError bit in status register */
+/* in_pins register bits — nError/ERR is bit 0 */
+#define BPP_IN_ERR_PIN        0x01    /* nError / ERR pin              */
+#define BPP_IN_SLCT_PIN       0x02    /* Select pin                    */
+#define BPP_IN_PE_PIN         0x04    /* Paper Empty pin               */
+
+/* int_cntl register bits — per-pin interrupt enable and polarity */
+#define BPP_ERR_IRQ_EN        0x0001  /* ERR interrupt enable          */
+#define BPP_ERR_IRP           0x0002  /* ERR polarity: 1=rising edge   */
+#define BPP_ERR_IRQ           0x0400  /* ERR interrupt pending         */
 
 /* Data register bit positions (matching sparc-midi-adapter hardware) */
 #define BPP_DATA_D0           0x01    /* MIDI OUT serial data          */

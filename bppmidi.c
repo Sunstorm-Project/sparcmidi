@@ -8,13 +8,18 @@
  * bytes received on nError are buffered and returned via read().
  *
  * Pin assignments (matching sparc-midi-adapter hardware):
- *   D0 (DB-25 pin 2)  — MIDI OUT serial data
- *   D1 (DB-25 pin 3)  — MIDI OUT/THRU +5V reference (held high)
- *   D2 (DB-25 pin 4)  — MIDI THRU serial data (echoes MIDI IN)
- *   D7 (DB-25 pin 9)  — MIDI IN opto VCC (held high)
- *   nError (pin 15)    — MIDI IN serial data (opto output)
+ *   Data register (offset 0x14):
+ *     D0 (DB-25 pin 2)  — MIDI OUT serial data
+ *     D1 (DB-25 pin 3)  — MIDI OUT/THRU +5V reference (held high)
+ *     D2 (DB-25 pin 4)  — MIDI THRU serial data (echoes MIDI IN)
+ *     D7 (DB-25 pin 9)  — MIDI IN opto VCC (held high)
+ *   Input pins register (offset 0x17):
+ *     ERR (bit 0)        — MIDI IN serial data (opto output via nError)
  *
  * Data register idle state: 0x87 (D7 | D2 | D1 | D0 high = MIDI idle)
+ *
+ * Same register layout on all SPARC platforms with SUNW,bpp
+ * (Zebra/SS4/SS5 and Campus2/Ultra).
  *
  * The legacy ioctl interface (peek/poke registers) is preserved for
  * backward compatibility with bppmidi_test.
@@ -404,16 +409,16 @@ midi_in_try_receive(bppmidi_state_t *state, unsigned char *byte_out)
     int bit_index;
 
     /* Check for start bit (nError goes high) */
-    status_value = state->regs8[BPP_STATUS_REG_OFF];
-    if (!(status_value & BPP_STATUS_NERROR))
+    status_value = state->regs8[BPP_IN_PINS_OFF];
+    if (!(status_value & BPP_IN_ERR_PIN))
         return (0);     /* Still idle — no start bit */
 
     /* Wait to the middle of the start bit for sampling alignment */
     drv_usecwait(MIDI_BIT_USEC / 2);
 
     /* Verify start bit still present (debounce) */
-    status_value = state->regs8[BPP_STATUS_REG_OFF];
-    if (!(status_value & BPP_STATUS_NERROR))
+    status_value = state->regs8[BPP_IN_PINS_OFF];
+    if (!(status_value & BPP_IN_ERR_PIN))
         return (0);     /* False trigger */
 
     /* Advance to middle of first data bit */
@@ -421,7 +426,7 @@ midi_in_try_receive(bppmidi_state_t *state, unsigned char *byte_out)
 
     /* Read 8 data bits, LSB first */
     for (bit_index = 0; bit_index < 8; bit_index++) {
-        status_value = state->regs8[BPP_STATUS_REG_OFF];
+        status_value = state->regs8[BPP_IN_PINS_OFF];
         /*
          * Optocoupler inverts: nError high = space = 0 in MIDI logic.
          * But MIDI LSB-first means nError high = the bit is 0?
@@ -430,12 +435,12 @@ midi_in_try_receive(bppmidi_state_t *state, unsigned char *byte_out)
          * is ON, which means the MIDI transmitter pulled the line
          * LOW (current flowing through the opto), which is a SPACE
          * (logic 0).  Wait — actually in the daemon code:
-         *   if (status_value & BPP_STATUS_NERROR)
+         *   if (status_value & BPP_IN_ERR_PIN)
          *       received_byte |= (1 << bit_index);
          * So nError high = 1.  The inversion is already accounted for
          * in the adapter circuit (two inversions = identity).
          */
-        if (status_value & BPP_STATUS_NERROR)
+        if (status_value & BPP_IN_ERR_PIN)
             received_byte |= (1 << bit_index);
         drv_usecwait(MIDI_BIT_USEC);
     }
