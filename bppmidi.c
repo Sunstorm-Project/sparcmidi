@@ -43,6 +43,24 @@
 
 #define BPPMIDI_NAME "bppmidi"
 
+/*
+ * Minor-node layout:
+ *
+ *   raw node        = instance                     → /dev/bppmidi{instance}
+ *   sequencer node  = instance | SEQ_MINOR_FLAG    → /dev/sequencer
+ *
+ * The raw node accepts a bare MIDI byte stream; the sequencer node
+ * accepts OSS SEQ_MIDIPUTC-wrapped packets (4 bytes each, the MIDI
+ * byte at offset 1) so OSS-aware apps (ScummVM's seq backend, older
+ * timidity, playmidi, midish, ...) work unchanged.
+ */
+#define BPPMIDI_SEQ_MINOR_FLAG   0x80
+#define BPPMIDI_MINOR_TO_INSTANCE(m) ((m) & ~BPPMIDI_SEQ_MINOR_FLAG)
+#define BPPMIDI_MINOR_IS_SEQ(m)      (((m) & BPPMIDI_SEQ_MINOR_FLAG) != 0)
+
+/* OSS SEQ_MIDIPUTC opcode, 4-byte packet: {5, midi_byte, port, 0} */
+#define BPPMIDI_OSS_SEQ_MIDIPUTC 0x05
+
 extern proc_t p0;
 
 typedef struct bppmidi_state {
@@ -172,7 +190,7 @@ static int
 bppmidi_getinfo(dev_info_t *dip, ddi_info_cmd_t cmd, void *arg, void **result)
 {
     bppmidi_state_t *state;
-    int instance = getminor((dev_t)arg);
+    int instance = BPPMIDI_MINOR_TO_INSTANCE(getminor((dev_t)arg));
 
     switch (cmd) {
     case DDI_INFO_DEVT2DEVINFO:
@@ -259,8 +277,21 @@ bppmidi_attach(dev_info_t *dip, ddi_attach_cmd_t cmd)
 
     if (ddi_create_minor_node(dip, "bppmidi", S_IFCHR, instance,
         NULL, 0) != DDI_SUCCESS) {
-        cmn_err(CE_WARN, "%s%d: ddi_create_minor_node failed",
+        cmn_err(CE_WARN, "%s%d: ddi_create_minor_node (raw) failed",
             BPPMIDI_NAME, instance);
+        goto fail_intr;
+    }
+
+    /*
+     * Second minor node for OSS /dev/sequencer compatibility.  The
+     * minor number has BPPMIDI_SEQ_MINOR_FLAG set; bppmidi_write()
+     * unwraps 4-byte SEQ_MIDIPUTC packets into raw MIDI bytes.
+     */
+    if (ddi_create_minor_node(dip, "sequencer", S_IFCHR,
+        instance | BPPMIDI_SEQ_MINOR_FLAG, NULL, 0) != DDI_SUCCESS) {
+        cmn_err(CE_WARN, "%s%d: ddi_create_minor_node (sequencer) failed",
+            BPPMIDI_NAME, instance);
+        ddi_remove_minor_node(dip, "bppmidi");
         goto fail_intr;
     }
 
@@ -517,7 +548,7 @@ static int
 bppmidi_open(dev_t *devp, int flag, int otyp, cred_t *cred_p)
 {
     bppmidi_state_t *state;
-    int instance = getminor(*devp);
+    int instance = BPPMIDI_MINOR_TO_INSTANCE(getminor(*devp));
 
     if (otyp != OTYP_CHR)
         return (EINVAL);
@@ -553,7 +584,7 @@ static int
 bppmidi_close(dev_t dev, int flag, int otyp, cred_t *cred_p)
 {
     bppmidi_state_t *state;
-    int instance = getminor(dev);
+    int instance = BPPMIDI_MINOR_TO_INSTANCE(getminor(dev));
 
     state = ddi_get_soft_state(bppmidi_softstate, instance);
     if (state == NULL)
@@ -593,7 +624,7 @@ bppmidi_read(dev_t dev, struct uio *uiop, cred_t *cred_p)
 {
     bppmidi_state_t *state;
     unsigned char midi_byte;
-    int instance = getminor(dev);
+    int instance = BPPMIDI_MINOR_TO_INSTANCE(getminor(dev));
     int result;
 
     state = ddi_get_soft_state(bppmidi_softstate, instance);
@@ -646,12 +677,37 @@ bppmidi_write(dev_t dev, struct uio *uiop, cred_t *cred_p)
 {
     bppmidi_state_t *state;
     unsigned char midi_byte;
-    int instance = getminor(dev);
+    int instance = BPPMIDI_MINOR_TO_INSTANCE(getminor(dev));
+    int is_sequencer = BPPMIDI_MINOR_IS_SEQ(getminor(dev));
     int result;
 
     state = ddi_get_soft_state(bppmidi_softstate, instance);
     if (state == NULL)
         return (ENXIO);
+
+    if (is_sequencer) {
+        /*
+         * OSS SEQ_MIDIPUTC unwrap: caller sends 4-byte packets
+         *   {SEQ_MIDIPUTC, midi_byte, port, 0}
+         * We consume 4 bytes at a time.  If byte[0] is
+         * SEQ_MIDIPUTC (0x05) we transmit byte[1]; any other
+         * opcode is silently skipped (other SEQ_* commands we
+         * don't handle — timing, channel setup, etc).
+         */
+        unsigned char packet[4];
+        while (uiop->uio_resid >= 4) {
+            result = uiomove((caddr_t)packet, 4, UIO_WRITE, uiop);
+            if (result != 0)
+                return (result);
+            if (packet[0] == BPPMIDI_OSS_SEQ_MIDIPUTC) {
+                mutex_enter(&state->lock);
+                midi_out_byte(state, packet[1]);
+                mutex_exit(&state->lock);
+            }
+        }
+        /* Discard any trailing < 4-byte partial packet. */
+        return (0);
+    }
 
     while (uiop->uio_resid > 0) {
         result = uiomove(&midi_byte, 1, UIO_WRITE, uiop);
@@ -677,7 +733,7 @@ bppmidi_chpoll(dev_t dev, short events, int anyyet,
     short *reventsp, struct pollhead **phpp)
 {
     bppmidi_state_t *state;
-    int instance = getminor(dev);
+    int instance = BPPMIDI_MINOR_TO_INSTANCE(getminor(dev));
     short ready_events = 0;
 
     state = ddi_get_soft_state(bppmidi_softstate, instance);
@@ -710,7 +766,7 @@ bppmidi_ioctl(dev_t dev, int cmd, intptr_t arg, int mode,
     cred_t *cred_p, int *rval_p)
 {
     bppmidi_state_t *state;
-    int instance = getminor(dev);
+    int instance = BPPMIDI_MINOR_TO_INSTANCE(getminor(dev));
     struct bppmidi_regs_dump dump;
     struct bppmidi_regop regop;
     int byte_index;
