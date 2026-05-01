@@ -378,12 +378,29 @@ bppmidi_detach(dev_info_t *dip, ddi_detach_cmd_t cmd)
  *   - Stop bit: D0 high for 32 µs
  *
  * Caller must hold state->lock.
+ *
+ * INTERRUPT MASKING: drv_usecwait(9F) is "wait at least N µs" — if an
+ * interrupt fires mid-wait, the bit is held longer than 32 µs, and
+ * every subsequent bit starts late.  The MT-32 receiver samples at
+ * fixed 32 µs intervals from the start-bit edge, so a single stretch
+ * shifts every later sample into the wrong bit window — corrupting
+ * the byte and consequently the sysex checksum.  We mask interrupts
+ * for the entire byte (320 µs) via ddi_enter_critical(); this is at
+ * the upper edge of acceptable critical-section length but is the
+ * only way to guarantee a clean 8-N-1 frame on this hardware.  The
+ * inter-byte gap (uiomove + mutex_enter between bytes in
+ * bppmidi_write) is plenty of time for clock/audio interrupts to be
+ * serviced — sysex throughput is bounded by the MIDI line rate, not
+ * by the masked-interrupt windows.
  */
 static void
 midi_out_byte(bppmidi_state_t *state, unsigned char midi_byte)
 {
     unsigned char data_value;
     int bit_index;
+    unsigned int saved_pl;
+
+    saved_pl = ddi_enter_critical();
 
     /* Start bit — pull D0 low */
     state->regs8[BPP_DATA_REG_OFF] = BPP_DATA_POWER_MASK;
@@ -402,6 +419,8 @@ midi_out_byte(bppmidi_state_t *state, unsigned char midi_byte)
     /* Stop bit — D0 high (idle) */
     state->regs8[BPP_DATA_REG_OFF] = BPP_DATA_IDLE;
     drv_usecwait(MIDI_BIT_USEC);
+
+    ddi_exit_critical(saved_pl);
 }
 
 /* ================================================================== */
