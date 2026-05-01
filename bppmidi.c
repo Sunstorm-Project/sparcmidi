@@ -267,19 +267,40 @@ bppmidi_attach(dev_info_t *dip, ddi_attach_cmd_t cmd)
     state->regs16 = (volatile unsigned short *)register_base;
     state->regs32 = (volatile unsigned int *)register_base;
 
-    return_code = ddi_add_intr(dip, 0, &state->iblock_cookie, NULL,
-        bppmidi_intr, (caddr_t)state);
-    if (return_code != DDI_SUCCESS) {
-        cmn_err(CE_WARN, "%s%d: ddi_add_intr failed",
-            BPPMIDI_NAME, instance);
-        goto fail_unmap;
-    }
+    /*
+     * Pure PIO bit-bang driver — we never need a real interrupt.  Mask
+     * the BPP's per-pin interrupt enables and clear any latched DMA
+     * CSR interrupt bits left over from POST/OBP, so nothing on the
+     * BPP can raise an SBus IRQ while we're running.  Without this
+     * (and without acknowledging in an ISR) any latched TC/ERR bit
+     * caused an interrupt storm the moment we enabled IPL handling.
+     */
+    state->regs16[BPP_INT_CNTL_OFF >> 1] = 0;
+    state->regs32[BPP_DMA_CSR_OFF >> 2] =
+        state->regs32[BPP_DMA_CSR_OFF >> 2] & ~BPP_CSR_INT_MASK;
+
+    /*
+     * Force the BPP into output (write) direction.  bpp_reg.h defines
+     * the trans_cntl bits:
+     *   bit 0 (DS_PIN)   — data strobe pin
+     *   bit 1 (ACK_PIN)  — acknowledge pin
+     *   bit 2 (BUSY_PIN) — busy pin (active low)
+     *   bit 3 (DIRECTION) — 0 = write, 1 = read
+     * Post-OBP the DIRECTION bit can be set, leaving the data lines
+     * tristated.  Subsequent writes to the data register hit a latch
+     * but the external pull-ups hold DB-25 D0..D7 high regardless,
+     * which is exactly what we observed: D0 stuck at 5.15 V even
+     * while we streamed 100 KB of 0x00.  Clear the byte to put the
+     * direction in write mode and put DS/ACK/BUSY in their inactive
+     * (high) state, which is what we need for the bit-bang topology.
+     */
+    state->regs8[BPP_TRANS_CNTL_OFF] = 0;
 
     if (ddi_create_minor_node(dip, "bppmidi", S_IFCHR, instance,
         NULL, 0) != DDI_SUCCESS) {
         cmn_err(CE_WARN, "%s%d: ddi_create_minor_node (raw) failed",
             BPPMIDI_NAME, instance);
-        goto fail_intr;
+        goto fail_unmap;
     }
 
     /*
@@ -292,14 +313,12 @@ bppmidi_attach(dev_info_t *dip, ddi_attach_cmd_t cmd)
         cmn_err(CE_WARN, "%s%d: ddi_create_minor_node (sequencer) failed",
             BPPMIDI_NAME, instance);
         ddi_remove_minor_node(dip, "bppmidi");
-        goto fail_intr;
+        goto fail_unmap;
     }
 
     ddi_report_dev(dip);
     return (DDI_SUCCESS);
 
-fail_intr:
-    ddi_remove_intr(dip, 0, state->iblock_cookie);
 fail_unmap:
     {
         caddr_t unmap_address = (caddr_t)state->regs8;
@@ -332,7 +351,6 @@ bppmidi_detach(dev_info_t *dip, ddi_detach_cmd_t cmd)
         return (DDI_FAILURE);
 
     ddi_remove_minor_node(dip, NULL);
-    ddi_remove_intr(dip, 0, state->iblock_cookie);
 
     if (state->regs8 != NULL) {
         caddr_t register_base = (caddr_t)state->regs8;
@@ -532,7 +550,17 @@ midi_in_receiver(void *arg)
                 /* Tight poll — just a few µs between checks */
                 drv_usecwait(4);
             } else {
-                drv_usecwait(MIDI_IDLE_POLL_USEC);
+                /*
+                 * Idle — let the scheduler run other things.  delay()
+                 * sleeps in the kernel; drv_usecwait() pure-spins and
+                 * starved userland on this single-CPU SS-4 enough to
+                 * make the system feel wedged under playmidi load.
+                 * drv_usectohz() rounds up to at least 1 tick (10 ms),
+                 * which is fine for idle MIDI IN — first byte after
+                 * silence may slip but subsequent bytes are caught by
+                 * the active_countdown tight-poll path.
+                 */
+                delay(drv_usectohz(MIDI_IDLE_POLL_USEC));
             }
         }
     }
