@@ -39,6 +39,16 @@
 #include <sys/thread.h>
 #include <sys/proc.h>
 
+/*
+ * minclsyspri lives in <sys/disp.h>, but pulling that header in via the
+ * libsolcompat-overlay sysroot transitively includes <sys/auxv.h> →
+ * <stdint.h>, whose int8_t typedef ('signed char') conflicts with
+ * <sys/int_types.h>'s ('char') under -D_KERNEL.  Forward-declare the
+ * one symbol we actually need here so the build doesn't have to force
+ * -include <sys/disp.h>.
+ */
+extern pri_t minclsyspri;
+
 #include "bppmidi.h"
 
 #define BPPMIDI_NAME "bppmidi"
