@@ -1,4 +1,4 @@
-# bppmidi
+# sparcmidi
 
 Solaris 7 kernel driver + userland tools that turn the **SPARC BPP
 (Bidirectional Parallel Port)** into a MIDI input/output device.
@@ -13,7 +13,7 @@ parallel port. This driver **bit-bangs** MIDI bytes on the BPP data
 register by toggling individual pins at 32 µs intervals, synthesising
 the serial timing in kernel-mode drv_usecwait() loops.
 
-Pin assignments (match the `sparc-midi-adapter` hardware):
+Pin assignments (match the [adapter design](hardware/README.md)):
 
 | BPP pin | DB-25 pin | Function                             |
 |---------|-----------|--------------------------------------|
@@ -94,22 +94,40 @@ sm_midi_close(m);
 
 Apps can skip the library entirely and just `open("/dev/midi0")`.
 
-## Test tools
+## Tests
 
-- `bppmidi_test` — low-level register peek/poke via ioctl, for bringup
-- `midi_send` / `midi_recv` — simple MIDI event generators/loggers,
-  currently talk to the legacy `bppmidi_bitbang` userland daemon
-  socket (`/tmp/bppmidi.sock`). Being migrated to `/dev/midi0`.
-- `bppmidi_bitbang` — **legacy** userland bit-bang daemon; superseded
-  by the in-kernel bit-banger in `bppmidi.c`. Kept for bringup on
-  systems where the kernel driver isn't loaded.
+| Test | What it covers |
+| --- | --- |
+| [Package smoke test](recipes/sparc-midi/test.sh) | On Solaris 7 after installing `SSTspmi`, checks SPARC ELF library and relocatable driver, headers, library symlinks, and installed hardware files. |
+| `make test` and [`bppmidi_test`](bppmidi_test.c) | Builds the register-level test. Run it on a target Solaris workstation as root for ioctl and register bring-up. |
+| [`midi_send`](midi_send.c), [`midi_recv`](midi_recv.c), and [`bppmidi_bitbang`](bppmidi_bitbang.c) | Exercise the legacy Unix socket path at `/tmp/bppmidi.sock`. Build these with `make userland`. |
+| Driver binding and device links | After package installation on a physical Sun workstation, confirm the `SUNW,bpp` binding and the `/dev/bppmidi0` and `/dev/midi0` links. Check removal on a test system. |
+| Physical MIDI IN, OUT, and THRU | Send a known note-on and note-off to a connected synth through the raw device. Send input from a controller and compare captured bytes. Compare THRU against the incoming bytes. |
+
+A package smoke test on a VM checks installation and binary layout. A real
+parallel port and adapter are required to verify the electrical signals
+and audible output.
+
+## Applications
+
+| Application or library | MIDI path |
+| --- | --- |
+| ScummVM | The Sunstorm `bppmidi` backend opens `/dev/bppmidi0` for raw MIDI. The OSS `seq` backend uses the corresponding sequencer interface. |
+| SDL2_mixer and applications using its native MIDI backend | The Solaris backend writes raw MIDI to `/dev/midi0`. |
+| Commander Genius | The Sunstorm package uses the SPARC MIDI library. |
+| midish | Open the raw MIDI device with its character-device backend. |
+| playmidi and TiMidity++ | OSS-compatible output can use `/dev/sequencer`. |
+| Menzoberranzan native Solaris port | Uses the shared MIDI library. A physical trace recorded note-on and note-off writes to `/dev/bppmidi0`. |
 
 ## Hardware
 
-The companion `sparc-midi-adapter` (DB-25 → 2× 5-pin DIN) passive
-adapter provides MIDI OUT + MIDI IN with the optoisolator required by
-the MIDI spec. Schematic in the `sparc-midi-adapter` repo.
+The DB-25 adapter provides DIN-5 MIDI IN, OUT, and THRU. See the
+[build notes](hardware/README.md), [bill of materials](hardware/BOM.md),
+[ASCII reference](hardware/SCHEMATIC.md), and
+[KiCad project](hardware/schematic/sparc-midi-adapter.kicad_pro).
+The SVR4 package installs the hardware design under
+`/opt/sst/share/doc/sparcmidi/hardware`.
 
 ## License
 
-Same as the rest of the Sunstorm Project — see LICENSE (TBD).
+The adapter design is licensed under [CERN-OHL-P-2.0](hardware/LICENSE).
