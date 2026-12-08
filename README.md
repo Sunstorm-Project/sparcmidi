@@ -116,7 +116,6 @@ and audible output.
 | --- | --- |
 | ScummVM | The Sunstorm `bppmidi` backend opens `/dev/bppmidi0` for raw MIDI. The OSS `seq` backend uses the corresponding sequencer interface. |
 | SDL2_mixer and applications using its native MIDI backend | The Solaris backend writes raw MIDI to `/dev/midi0`. |
-| Commander Genius | The Sunstorm package uses the SPARC MIDI library. |
 | midish | Open the raw MIDI device with its character-device backend. |
 | playmidi and TiMidity++ | OSS-compatible output can use `/dev/sequencer`. |
 
