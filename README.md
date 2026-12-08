@@ -76,8 +76,8 @@ ln -s /dev/bppmidi0 /dev/midi0        # POSIX convenience
 Subsequent loads are automatic on boot (driver binds to the SUNW,bpp
 node via OBP `compatible` property — no hardcoded addresses needed).
 
-The Sunstorm Project ships this pre-packaged as the `sparc-midi`
-SVR4 package, which handles `add_drv`, the symlink, and sysroot
+The Sunstorm Project ships this pre-packaged as the `sparcmidi`
+SVR4 package (`SSTspmi`), which handles `add_drv`, the symlink, and sysroot
 staging of the userland API.
 
 ## Userland API (optional)

@@ -1,5 +1,5 @@
 PKG="SSTspmi"
-NAME="sparc-midi - SPARC parallel-port MIDI kernel driver + userland API"
+NAME="sparcmidi - SPARC parallel-port MIDI kernel driver + userland API"
 ARCH="sparc"
 VERSION="1.1.1"
 CATEGORY="system"
