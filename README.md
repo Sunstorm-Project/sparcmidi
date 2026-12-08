@@ -104,6 +104,8 @@ Apps can skip the library entirely and just `open("/dev/midi0")`.
 | Driver binding and device links | After package installation on a physical Sun workstation, confirm the `SUNW,bpp` binding and the `/dev/bppmidi0` and `/dev/midi0` links. Check removal on a test system. |
 | Physical MIDI IN, OUT, and THRU | Send a known note-on and note-off to a connected synth through the raw device. Send input from a controller and compare captured bytes. Compare THRU against the incoming bytes. |
 
+The driver and adapter are already in use on a physical SPARC workstation.
+
 A package smoke test on a VM checks installation and binary layout. A real
 parallel port and adapter are required to verify the electrical signals
 and audible output.
