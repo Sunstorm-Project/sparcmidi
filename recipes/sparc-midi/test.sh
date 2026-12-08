@@ -25,15 +25,15 @@ for f in "$LIB" "$HEADER" "$SOUNDCARD" "$DRIVER" \
     [ -f "$f" ] || { echo "FAIL: $f not installed"; exit 1; }
 done
 
-file "$LIB" | grep -qi sparc \
+file "$LIB" | grep -i sparc >/dev/null \
     || { echo "FAIL: $LIB is not SPARC ELF"; exit 1; }
-file "$DRIVER" | grep -qi sparc \
+file "$DRIVER" | grep -i sparc >/dev/null \
     || { echo "FAIL: $DRIVER is not SPARC ELF"; exit 1; }
-file "$DRIVER" | grep -qi relocatable \
+file "$DRIVER" | grep -i relocatable >/dev/null \
     || { echo "FAIL: $DRIVER is not a relocatable kernel object"; exit 1; }
 
 # OSS soundcard.h shim should define SEQ_MIDIPUTC (the opcode apps use)
-grep -q "SEQ_MIDIPUTC" "$SOUNDCARD" \
+grep "SEQ_MIDIPUTC" "$SOUNDCARD" >/dev/null \
     || { echo "FAIL: sys/soundcard.h does not define SEQ_MIDIPUTC"; exit 1; }
 
 # Shared lib symlinks
