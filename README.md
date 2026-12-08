@@ -119,7 +119,6 @@ and audible output.
 | Commander Genius | The Sunstorm package uses the SPARC MIDI library. |
 | midish | Open the raw MIDI device with its character-device backend. |
 | playmidi and TiMidity++ | OSS-compatible output can use `/dev/sequencer`. |
-| Menzoberranzan native Solaris port | Uses the shared MIDI library. A physical trace recorded note-on and note-off writes to `/dev/bppmidi0`. |
 
 ## Hardware
 
