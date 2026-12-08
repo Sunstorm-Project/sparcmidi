@@ -1,12 +1,12 @@
 PKG_CODE="SSTspmi"
-VERSION="1.1.0"
-BPPMIDI_REPO="https://github.com/Sunstorm-Project/sparc-midi-driver.git"
+VERSION="1.1.1"
+BPPMIDI_REPO="https://github.com/Sunstorm-Project/sparcmidi.git"
 # PINNED: freezing at a specific commit avoids a silent cache trap
 # where the package fingerprint (hashed from packages/sparc-midi/)
 # stays identical while the bppmidi branch HEAD moves under us.
 # Bump by editing this line; the package fingerprint then changes
 # and downstream consumers correctly rebuild.
-BPPMIDI_REF="c1ceb1ce051dfeaf93e15afedf98e0670ded6dbd"
+BPPMIDI_REF="df95d5664e7268fcf6edc7a9401d26161a773cc0"
 
 build_sparc_midi() {
     banner "Building: sparc-midi ${VERSION}"
@@ -149,6 +149,10 @@ PRELUDE_EOF
     cp "${bppmidi_source}/bppmidi.conf" "${install_drv}/bppmidi.conf"
     chmod 0755 "${install_drv}/bppmidi"
     chmod 0644 "${install_drv}/bppmidi.conf"
+
+    local install_docs="${staging_destination}${PREFIX}/share/doc/sparcmidi"
+    mkdir -p "${install_docs}"
+    cp -R "${bppmidi_source}/hardware" "${install_docs}/"
     # Own compatibility paths used by earlier installations/tools; keep one
     # canonical driver payload instead of untracked postinstall copies.
     mkdir -p "${staging_destination}${PREFIX}/lib/drv" \

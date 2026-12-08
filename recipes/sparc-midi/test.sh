@@ -16,7 +16,12 @@ HEADER=${SST_PREFIX}/include/sparc_midi.h
 SOUNDCARD=${SST_PREFIX}/include/sys/soundcard.h
 DRIVER=/kernel/drv/bppmidi
 
-for f in "$LIB" "$HEADER" "$SOUNDCARD" "$DRIVER"; do
+HARDWARE=${SST_PREFIX}/share/doc/sparcmidi/hardware
+
+for f in "$LIB" "$HEADER" "$SOUNDCARD" "$DRIVER" \
+    "$HARDWARE/README.md" "$HARDWARE/BOM.md" "$HARDWARE/SCHEMATIC.md" \
+    "$HARDWARE/LICENSE" "$HARDWARE/schematic/sparc-midi-adapter.kicad_pro" \
+    "$HARDWARE/schematic/sparc-midi-adapter.kicad_sch"; do
     [ -f "$f" ] || { echo "FAIL: $f not installed"; exit 1; }
 done
 
@@ -36,4 +41,4 @@ for symlink in ${SST_PREFIX}/lib/libsparc_midi.so ${SST_PREFIX}/lib/libsparc_mid
     [ -e "$symlink" ] || { echo "FAIL: $symlink symlink missing"; exit 1; }
 done
 
-echo "PASS: sparc-midi library + driver + soundcard shim smoke test"
+echo "PASS: sparc-midi library + driver + soundcard shim + hardware documentation smoke test"
