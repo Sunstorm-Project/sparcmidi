@@ -49,21 +49,18 @@ fit inside the DB-25 hood.  DIN-5 connectors are on pigtail cables.
 
 ## MIDI IN (with optocoupler isolation)
 
-This archived drawing reverses MIDI IN DIN pins 4 and 5. See the correction
-in the [hardware build notes](README.md) before validating the circuit.
-
 ```
   DIN-5 Female (MIDI IN pigtail)              DB-25
   ┌───────────────┐                           ┌──────────┐
-  │  2   4     5  │                           │          │
+  │  2   5     4  │                           │          │
   │  │   │     │  │                           │          │
   └──┼───┼─────┼──┘                           │          │
      │   │     │                              │          │
      │   │     │      ┌────────────────┐      │          │
-     │   │     └──────┤ 2 (A)  6N138  │      │          │
+     │   │     └─ R3 ─┤ 2 (A)  6N138  │      │          │
      │   │            │     U1     8 ├──┬──── │ Pin 9    │
-     │   └── R3 ──────┤ 3 (K)        │  │    │ (D7)     │
-     │       220Ω     │           6 ├──┼──── │ held hi  │
+     │   └────────────┤ 3 (K)        │  │    │ (D7)     │
+     │                │           6 ├──┼──── │ held hi  │
      │                │              │  │    │ (VCC)    │
      │    D1 ─────────┤   (across    │ C1   │          │
      │   1N4148       │    2 → 3)    │100nF  │          │
@@ -80,8 +77,8 @@ in the [hardware build notes](README.md) before validating the circuit.
             on receive side)                  └──────────┘
 
   6N138 pin assignments:
-    2 = Anode  (from DIN pin 5 — MIDI data in)
-    3 = Cathode (from DIN pin 4 via R3 220Ω)
+    2 = Anode (from DIN pin 4 via R3 220Ω)
+    3 = Cathode (from DIN pin 5)
     5 = GND
     6 = Output (open collector) → nError + R4 pull-up
     8 = VCC → D7 (held high)

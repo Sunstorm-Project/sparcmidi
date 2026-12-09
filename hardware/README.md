@@ -5,12 +5,6 @@ bidirectional parallel port (bpp) to standard MIDI IN, MIDI OUT, and
 MIDI THRU.  Compatible with any SPARC workstation that has the SUNW,bpp
 device.
 
-The reference circuit still needs electrical qualification. The archived MIDI IN
-drawings show DIN pins 4 and 5 reversed relative to the MIDI Association
-reference. Match DIN pin 4 to the optocoupler anode through the series resistor
-and DIN pin 5 to the cathode when validating a build.
-[MIDI electrical reference](https://midi.org/wp-content/uploads/wpforo/default_attachments/1709416667-ca33-MIDI-10-Electrical-Specification-Update.pdf#page=3)
-
 ## Overview
 
 SPARC workstations with the SUNW,bpp device have a bidirectional parallel
@@ -75,8 +69,8 @@ optocoupler output stage.  The opto's open-collector output feeds the
 bpp nError input pin, which the driver samples for received data.
 
 ```
-DIN pin 5 (MIDI IN data) ───────────── U1 pin 2 (opto anode)
-DIN pin 4 (MIDI IN +5V)  ── R3 220Ω ── U1 pin 3 (opto cathode)
+DIN pin 4 (MIDI IN +5V)  ── R3 220Ω ── U1 pin 2 (opto anode)
+DIN pin 5 (MIDI IN data) ───────────── U1 pin 3 (opto cathode)
                               D1 1N4148  (reverse protection, across LED)
 
 U1 pin 6 (opto output)  ──┬── R4 4.7kΩ ── DB-25 pin 9 (D7, VCC)
