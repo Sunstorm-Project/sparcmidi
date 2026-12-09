@@ -82,7 +82,7 @@ staging of the userland API.
 
 ## Userland API (optional)
 
-`libsparc_midi.so` + `sparc_midi.h` (shipped in the `sparc-midi`
+`libsparc_midi.so` + `sparc_midi.h` (shipped in the `sparcmidi`
 package) wrap `open("/dev/midi0") + write()` with typed helpers:
 
 ```c
@@ -99,16 +99,28 @@ Apps can skip the library entirely and just `open("/dev/midi0")`.
 | Test | What it covers |
 | --- | --- |
 | [Package smoke test](recipes/sparc-midi/test.sh) | On Solaris 7 after installing `SSTspmi`, checks SPARC ELF library and relocatable driver, headers, library symlinks, and installed hardware files. |
+| [Installed MIDI output test](tests/midi-output-smoke.c) | Opens `/dev/midi0` through the installed library and sends one note-on and note-off. |
 | `make test` and [`bppmidi_test`](bppmidi_test.c) | Builds the register-level test. Run it on a target Solaris workstation as root for ioctl and register bring-up. |
 | [`midi_send`](midi_send.c), [`midi_recv`](midi_recv.c), and [`bppmidi_bitbang`](bppmidi_bitbang.c) | Exercise the legacy Unix socket path at `/tmp/bppmidi.sock`. Build these with `make userland`. |
 | Driver binding and device links | After package installation on a physical Sun workstation, confirm the `SUNW,bpp` binding and the `/dev/bppmidi0` and `/dev/midi0` links. Check removal on a test system. |
 | Physical MIDI IN, OUT, and THRU | Send a known note-on and note-off to a connected synth through the raw device. Send input from a controller and compare captured bytes. Compare THRU against the incoming bytes. |
 
-The driver and adapter are already in use on a physical SPARC workstation.
+The [1.1.1 prerelease](https://github.com/Sunstorm-Project/sparcmidi/releases/tag/sunstorm-1.1.1)
+installed on an emulated SPARCstation 4 running Solaris 7. The package
+smoke test passed, both raw MIDI links resolved to the `SUNW,bpp` driver,
+and the installed library passed the note-on and note-off test. To
+repeat that test on a target with `SSTspmi` installed, run this from the
+repository root using the native GCC:
 
-A package smoke test on a VM checks installation and binary layout. A real
-parallel port and adapter are required to verify the electrical signals
-and audible output.
+```sh
+gcc -I/opt/sst/include -L/opt/sst/lib -Wl,-R,/opt/sst/lib \
+    -o midi-output-smoke tests/midi-output-smoke.c -lsparc_midi
+./midi-output-smoke
+```
+
+The driver and adapter are already in use on a physical SPARC workstation.
+Electrical timing, MIDI IN and THRU, and audible output are separate
+hardware checks.
 
 ## Applications
 
@@ -117,7 +129,8 @@ and audible output.
 | ScummVM | The Sunstorm `bppmidi` backend opens `/dev/bppmidi0` for raw MIDI. The OSS `seq` backend uses the corresponding sequencer interface. |
 | SDL2_mixer and applications using its native MIDI backend | The Solaris backend writes raw MIDI to `/dev/midi0`. |
 | midish | Open the raw MIDI device with its character-device backend. |
-| playmidi and TiMidity++ | OSS-compatible output can use `/dev/sequencer`. |
+| Sunstorm playmidi | Writes raw MIDI bytes to `/dev/bppmidi0`. |
+| TiMidity++ OSS backend | Uses the OSS-compatible `/dev/sequencer` interface when enabled. |
 
 ## Hardware
 
